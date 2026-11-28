@@ -93,6 +93,40 @@ def module_snapshot(module: str) -> dict[str, Any]:
         cross["synced_from_bio"] = from_bio
         cross["bio_source"] = from_bio
         cross["sediment_source"] = sum(1 for r in store.rows("sample_registry") if r.get("样品类型") == "沉积物")
+        cross["checked_in_samples"] = sum(1 for r in store.rows("sample_registry") if r.get("status") == "已入库")
+        cross["handed_over_samples"] = sum(1 for r in store.rows("sample_registry") if r.get("status") == "已移交")
+        cross["waiting_return_samples"] = sum(1 for r in store.rows("sample_registry") if r.get("待退样"))
+        cross["pending_handovers"] = sum(
+            1 for r in store.rows("sample_handover") if r.get("status") == "待签收"
+        )
+        cross["supplement_handovers"] = sum(
+            1 for r in store.rows("sample_handover") if r.get("status") == "待补办"
+        )
+    elif module == "analysis_request":
+        pending_approval = sum(1 for r in store.rows("analysis_request") if r.get("status") == "已提交")
+        cross["pending_approval_count"] = pending_approval
+        cross["analysable_count"] = sum(
+            1 for r in store.rows("analysis_request") if r.get("status") == "可安排分析"
+        )
+        cross["approved_waiting_receipt"] = sum(
+            1 for r in store.rows("analysis_request")
+            if r.get("status") == "已批准" and not r.get("领取交接凭证")
+        )
+        cross["supplement_notices"] = sum(
+            1 for r in store.rows("analysis_request") if r.get("需补办")
+        )
+    elif module == "sample_handover":
+        rows = store.rows("sample_handover")
+        cross["waiting_receipt"] = sum(1 for r in rows if r.get("status") == "待签收")
+        cross["signed_count"] = sum(1 for r in rows if r.get("签收状态") == "已签收")
+        cross["waiting_return"] = sum(1 for r in rows if r.get("需退样"))
+        cross["supplement_count"] = sum(1 for r in rows if r.get("status") == "待补办")
+        cross["withdrawn_after_sign"] = sum(
+            1 for r in rows if r.get("撤回时签收状态") == "已签收"
+        )
+        cross["linked_requests"] = len({
+            str(r.get("分析申请单号")) for r in rows if r.get("分析申请单号")
+        })
     elif module == "results_compile":
         transfer_rows = store.rows("data_transfer")
         completed = sum(1 for r in transfer_rows if r.get("status") == "已完成")
@@ -131,7 +165,10 @@ def cross_links() -> dict[str, Any]:
         "data_transfer": [{"target": "results_compile", "label": "成果完整度", "field": "compile_complete_count", "desc": "传输完成更新汇编数据完整度"}],
         "diving_ops": [{"target": "crew_schedule", "label": "队员可用性", "field": "unavailable_crew", "desc": "潜水中止影响人员状态"}],
         "weather_obs": [{"target": "station_deploy", "label": "站位告警", "field": "alerted_stations", "desc": "恶劣海况标记影响站位作业"}],
-        "analysis_request": [{"target": "sample_registry", "label": "样品入库校验", "field": "sample_status", "desc": "批准前校验样品是否入库"}],
+        "analysis_request": [{"target": "sample_registry", "label": "样品入库校验", "field": "sample_status", "desc": "批准前校验样品是否入库"},
+                             {"target": "sample_handover", "label": "领取交接凭证", "field": "analysable_count", "desc": "已批准申请需凭样品移交签收进入可安排分析"}],
+        "sample_handover": [{"target": "analysis_request", "label": "分析资格核销", "field": "linked_requests", "desc": "只能用指向本件实物的已批准申请签收"},
+                            {"target": "sample_registry", "label": "保管责任", "field": "waiting_return", "desc": "签收后实物唯一保管人为取样人，撤回未签收无退样义务"}],
         "cruise_log": [{"target": "equipment_manifest", "label": "设备安全审核", "field": "safety_review_required", "desc": "异常事件触发设备安全审核"}],
         "crew_schedule": [{"target": "diving_ops", "label": "潜水作业取消", "field": "aborted_dives", "desc": "排班调整影响潜水可执行性"}],
     }
@@ -205,8 +242,15 @@ def get_entry(module: str, entry_id: int) -> dict[str, Any]:
 def create_entry(module: str, payload: EntryPayload) -> ActionResult:
     service = require_service(module)
     entry, missing = service.create_entry(payload.values)
-    if missing:
-        return ActionResult(ok=False, message=f"缺少必填字段：{'、'.join(missing)}")
+    if entry is None and missing:
+        message = (
+            "；".join(str(item) for item in missing)
+            if getattr(service, "CREATE_ERROR_VERBATIM", False)
+            else f"缺少必填字段：{'、'.join(missing)}"
+        )
+        return ActionResult(ok=False, message=message)
+    if entry is None:
+        return ActionResult(ok=False, message=f"{service.ENTITY}登记失败")
     return ActionResult(ok=True, message=f"{service.ENTITY}已登记", entry=entry)
 
 

@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Any
+from contextlib import contextmanager
+from typing import Any, Iterator
 
 from app.seed import SEED_ROWS
 
@@ -20,6 +21,8 @@ class Store:
         self._global_lock = threading.Lock()
         # 回滚日志：{transaction_id: {module, entry_id, before_snapshot}}
         self._rollback_log: dict[str, dict] = {}
+        # 跨模块业务事务锁：可重入，保证一次移交/签收/撤回在多张表上的读写是原子的
+        self._operation_lock = threading.RLock()
         # 重试配置
         self._retry_max: int = 3
         self._retry_delay: float = 0.01
@@ -42,6 +45,12 @@ class Store:
             if key not in self._locks:
                 self._locks[key] = threading.Lock()
             return self._locks[key]
+
+    @contextmanager
+    def operation(self) -> Iterator["Store"]:
+        """跨模块业务事务：同一次移交/签收/撤回涉及的多行读写串行化。"""
+        with self._operation_lock:
+            yield self
 
     def module_names(self) -> list[str]:
         return sorted(self._tables)
@@ -119,17 +128,53 @@ class Store:
             }
         return transaction_id
 
+    def save_row_snapshot(
+        self,
+        transaction_id: str,
+        module: str,
+        entry_id: int | str,
+        row: dict[str, Any] | None = None,
+    ) -> str:
+        """保存一行（或一行尚不存在时的占位）操作前快照，供多表事务整体回滚。
+
+        entry_id 既可以是数字主键，也可以是业务单据编号；row 为空时表示该行在
+        事务开始前并不存在，回滚时按“新建”撤回。同一事务可以登记多张表的快照，
+        以 transaction_id + 模块 + 主键 区分。
+        """
+        if row is None:
+            row = self.find(module, entry_id) if isinstance(entry_id, int) else None
+        with self._global_lock:
+            self._rollback_log.setdefault(transaction_id, {}).setdefault("rows", []).append({
+                "module": module,
+                "entry_id": entry_id,
+                "before": dict(row) if row is not None else None,
+            })
+        return transaction_id
+
     def rollback(self, transaction_id: str) -> bool:
         """回滚到指定事务前的状态。"""
         with self._global_lock:
             log = self._rollback_log.pop(transaction_id, None)
             if log is None:
                 return False
-            row = self.find(log["module"], log["entry_id"])
-            if row is not None:
-                row.clear()
-                row.update(log["before"])
-        return True
+            if "rows" not in log:
+                log = {"rows": [log]}
+            restored_any = False
+            for item in reversed(log["rows"]):
+                rows = self.rows(item["module"])
+                if item.get("before") is None:
+                    rows[:] = [row for row in rows if row.get("id") != item["entry_id"]]
+                    restored_any = True
+                    continue
+                row = self.find(item["module"], item["entry_id"])
+                if row is not None:
+                    row.clear()
+                    row.update(item["before"])
+                else:
+                    # 行已被并发的撤回清理掉，按快照重建
+                    rows.append(dict(item["before"]))
+                restored_any = True
+        return restored_any
 
     def retry(self, func, *args, max_retries: int | None = None, **kwargs) -> tuple[Any, bool]:
         """带重试机制执行操作。返回(结果, 是否成功)。"""

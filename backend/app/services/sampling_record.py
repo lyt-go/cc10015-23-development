@@ -63,8 +63,10 @@ class SamplingRecordService(BaseModuleService):
         # 查找是否已存在
         existing = store.find_one_by("sample_registry", "样品编号", sample_no)
         if existing:
-            existing["status"] = "已登记"
-            existing["pending"] = True
+            # 已入库/已移交的实物由样品移交办理维护入库与保管状态，采样侧不能回退。
+            if existing.get("status") not in ("已入库", "已移交"):
+                existing["status"] = "已登记"
+                existing["pending"] = True
             existing["synced_from"] = "sampling_record"
         else:
             rows = store.rows("sample_registry")

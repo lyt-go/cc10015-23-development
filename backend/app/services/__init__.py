@@ -13,6 +13,7 @@ from app.services.data_qc import DataQcService
 from app.services.crew_schedule import CrewScheduleService
 from app.services.weather_obs import WeatherObsService
 from app.services.sample_registry import SampleRegistryService
+from app.services.sample_handover import SampleHandoverService
 from app.services.analysis_request import AnalysisRequestService
 from app.services.cruise_log import CruiseLogService
 from app.services.instrument_calib import InstrumentCalibService
@@ -33,6 +34,7 @@ SERVICES: dict[str, BaseModuleService] = {
     "crew_schedule": CrewScheduleService(),
     "weather_obs": WeatherObsService(),
     "sample_registry": SampleRegistryService(),
+    "sample_handover": SampleHandoverService(),
     "analysis_request": AnalysisRequestService(),
     "cruise_log": CruiseLogService(),
     "instrument_calib": InstrumentCalibService(),
